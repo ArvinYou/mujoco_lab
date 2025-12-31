@@ -1,118 +1,143 @@
-# Crazydog LQR Control
+# Wheel-Leg Robot LQR Controller
 
-Simulate the two-wheeled Crazydog robot in MuJoCo and stabilize it with a continuous-time LQR (Linear Quadratic Regulator) that handles forward velocity and yaw simultaneously. The project combines:
+輪腿機器人 LQR 平衡控制系統 - 重構版本
 
-- MuJoCo scenes (`scene.xml`, `crazydog.xml`, and the meshes in `meshes/`)
-- Pinocchio-based estimation of the COM-to-axle distance `l`
-- A 6×6 augmented-state LQR controller
-- A Pygame keyboard HUD for tele-operation
+## 架構概覽
 
----
+```
+wheel_leg_controller/
+├── __init__.py           # 模組入口
+├── lqr_controller.py     # 主程式：模擬與控制整合
+├── dynamics_model.py     # Pinocchio 動力學模型
+├── lqr_solver.py         # LQR 求解器
+├── height_controller.py  # 高度控制（查找表）
+└── README.md
+```
 
-## Highlights
-- **Online COM estimation** – Pinocchio loads the URDF, removes wheel masses, and computes the COM-to-axle distance `l`. A lookup table of joint angles vs. `l` can be pre-built on startup.
-- **Continuous-time LQR** – The state `[x, ẋ, θ, θ̇, δ, δ̇]` is controlled by an LQR that outputs forward/turn torques, which are converted to independent wheel torques.
-- **Leg PD stabilization** – Six joints are stabilized with configurable PD gains to hold either the nominal stance or the optimized pose.
-- **Keyboard HUD** – `W/S` command velocity, `A/D` command yaw, `Q/E` tweak the desired `l`, and the HUD mirrors the commands in real time.
-- **Data logging & plots** – Pitch, pitch rate, and control commands are recorded and visualized with Matplotlib after the simulation ends.
+## 模組說明
 
----
+### 1. `dynamics_model.py` - 動力學模型
 
-## Requirements
-| Item | Description |
-| --- | --- |
-| OS | Ubuntu 20.04+/WSL or any desktop environment that can run MuJoCo |
-| Python | 3.9+ (verified on 3.10) |
-| System deps | MuJoCo requires OpenGL/EGL; Pinocchio can be installed via `pip install pin` or distro packages |
-| Python packages | `mujoco`, `numpy`, `scipy`, `pinocchio`, `pygame`, `PyYAML`, `matplotlib` |
-| Display | Both the Pygame HUD and MuJoCo viewer need an available display (use X11 forwarding or `MUJOCO_GL=egl` if remote) |
+**類別：`DynamicsModel`**
+
+封裝 Pinocchio 功能，用於計算：
+- 質心位置 (COM)
+- 輪軸中心位置
+- 質心到輪軸距離 `l`
+
+```python
+from dynamics_model import DynamicsModel
+
+dynamics = DynamicsModel("./urdf/crazydog_urdf.urdf")
+l = dynamics.compute_l(joint_angles, verbose=True)
+```
+
+### 2. `lqr_solver.py` - LQR 求解器
+
+**類別：`LQRSolver`**
+
+求解 6x6 LQR 控制器，狀態向量：
+- `[x, x_dot, theta, theta_dot, delta, delta_dot]`
+
+**資料類別：**
+- `RobotParams` - 機器人物理參數
+- `LQRWeights` - LQR Q/R 權重
+
+```python
+from lqr_solver import LQRSolver, RobotParams, LQRWeights
+
+# 使用預設參數
+solver = LQRSolver()
+K = solver.solve(l=0.2)
+
+# 自訂參數
+params = RobotParams(wheel_radius=0.08, body_mass=6.0)
+weights = LQRWeights(Q_diag=(10, 200, 50, 10, 80, 10))
+solver = LQRSolver(params, weights)
+```
+
+### 3. `height_controller.py` - 高度控制
+
+**類別：`HeightController`**
+
+使用查找表實現快速高度調整（<1ms 響應）：
+
+```python
+from height_controller import HeightController
+
+height_ctrl = HeightController(dynamics)
+height_ctrl.build_lookup_table(l_min=0.15, l_max=0.30)
+
+# 快速插值取得關節角度
+angles = height_ctrl.get_angles(l_target=0.22)
+```
+
+### 4. `lqr_controller.py` - 主控制器
+
+整合所有模組的主程式，包含：
+
+| 類別 | 功能 |
+|------|------|
+| `RobotState` | 機器人狀態管理 |
+| `LegController` | 腿部 PD 控制 |
+| `BalanceController` | LQR 平衡控制整合 |
+| `DataLogger` | 資料記錄與繪圖 |
+| `Simulation` | MuJoCo 模擬管理 |
+
+## 使用方式
 
 ```bash
-pip install mujoco numpy scipy pin PyYAML pygame matplotlib
+python lqr_controller.py config/crazydog.yaml
 ```
 
-> **Pinocchio URDF path**  
-> `crazydog_lqr_balance.py` expects `/home/ray/crazydog_mujoco/crazydog_urdf/urdf/crazydog_urdf.urdf`. Update the path or create a symlink if yours differs.
+## 重構改進
 
----
+### 原始問題
+1. ❌ 全域變數 (`_pinocchio_model`, `_pinocchio_data`)
+2. ❌ 函數散落，缺乏結構
+3. ❌ 主程式邏輯混雜
+4. ❌ 難以測試與擴展
 
-## Project Layout
+### 重構後
+1. ✅ 類別封裝，狀態管理明確
+2. ✅ 模組化設計，職責分離
+3. ✅ 資料類別 (`dataclass`) 管理參數
+4. ✅ 易於測試與擴展
+5. ✅ 清晰的文檔與型別提示
+
+## 擴展範例
+
+### 自訂 LQR 權重
+
+```python
+from lqr_solver import LQRWeights
+
+# 增加 pitch 角度權重
+weights = LQRWeights(
+    Q_diag=(5, 200, 100, 20, 80, 10),  # 增加 theta 權重
+    R_diag=(0.3, 0.8)                   # 降低控制成本
+)
 ```
-crazydog_lqr_control/
-├── config/                 # YAML controller config
-├── crazydog_lqr_balance.py # Main simulation + LQR logic
-├── keyboard_controller.py  # Pygame controller and HUD
-├── crazydog.xml            # Robot MuJoCo model
-├── scene.xml               # Scene setup (ground, lighting, etc.)
-├── meshes/                 # STL geometry
-├── urdf/crazydog_urdf.urdf # URDF consumed by Pinocchio
-└── mujoco_viewer.py        # Utility to list bodies/joints/sensors
+
+### 調整關節限制
+
+```python
+from height_controller import JointLimits
+
+limits = JointLimits(
+    hip_min=0.2,
+    hip_max=1.3,
+    knee_min=-2.5,
+    knee_max=-0.5
+)
+height_ctrl = HeightController(dynamics, limits=limits)
 ```
 
----
+## 依賴套件
 
-## Quick Start
-1. **Install MuJoCo** – Use MuJoCo 3.x and export `LD_LIBRARY_PATH` / `MUJOCO_GL` as needed.  
-2. **Install Python deps** – Run the `pip install` command above inside a virtual environment.  
-3. **Verify the URDF path** – Adjust the absolute path inside `crazydog_lqr_balance.py` if necessary.  
-4. **Launch the controller**:
-   ```bash
-   python crazydog_lqr_balance.py config/crazydog.yaml
-   ```
-
-At startup the script:
-1. Loads `config/crazydog.yaml` for PD gains and initial joint targets.
-2. Computes `l` via Pinocchio and optionally optimizes to match `--l_override`.
-3. Builds the LQR gain matrix `K`.
-4. Launches the Pygame keyboard controller and MuJoCo viewer.
-5. Runs the control loop, logs telemetry, and plots the data on exit.
-
----
-
-## Keyboard Controls
-| Key | Action |
-| --- | --- |
-| `W` / `S` | Increase / decrease forward velocity target (m/s) |
-| `A` / `D` | Increase / decrease yaw-rate target (rad/s) |
-| `Q` / `E` | Nudge `l` target within `[0.15, 0.35]` m |
-| `Space`   | Zero out both velocity and yaw commands |
-
-The HUD mirrors every command plus the current `l`. If the window does not appear, double-check your desktop/X11 forwarding setup.
-
----
-
-## Config Reference (`config/crazydog.yaml`)
-| Field | Description |
-| --- | --- |
-| `xml_path` | MuJoCo scene file, defaults to `scene.xml` (which includes `crazydog.xml`) |
-| `simulation_duration` | Viewer runtime in seconds |
-| `simulation_dt` | Simulation timestep, also copied to `model.opt.timestep` |
-| `kps`, `kds` | Six-axis leg PD gains ordered as `[R_hip, R_knee, R_wheel, L_hip, L_knee, L_wheel]` |
-| `initial_angles` | Initial joint targets, also used for COM estimation |
-
-Edit the file and restart the script to apply changes.
-
----
-
-## Controller Pipeline
-1. **COM & `l` estimation** – `compute_COM_and_l` runs Pinocchio forward kinematics and COM computation while nulling wheel masses for a cleaner measurement.
-2. **Height lookup table** – `build_l_lookup_table` scans `[0.15, 0.35]` m using `find_angles_for_target_l`, so future `l` requests can be satisfied by interpolation in milliseconds.
-3. **LQR synthesis** – `build_LQR_6x6` derives the 6×6 dynamics matrices from `l`, using `Q = diag([5, 200, 50, 10, 80, 10])` and `R = diag([0.5, 1.0])`.
-4. **Control application** – `lqr_6x6_full_step` outputs `(u_fwd, u_turn)`, maps them to left/right wheel torques (clamped to ±15 Nm), and applies PD torques to the leg joints.
-5. **Logging** – Pitch, pitch rate, and control signals are accumulated and plotted with Matplotlib at the end of the run.
-
----
-
-## FAQ
-- **Pinocchio cannot find the URDF** – Update `urdf_path` inside `compute_COM_and_l`, or provide an environment variable/symlink that matches the expected location.
-- **MuJoCo viewer fails to start** – Ensure a working OpenGL context; on headless servers set `export MUJOCO_GL=egl` and run under `Xvfb`/`vglrun`.
-- **Pygame cannot open a window** – Verify `$DISPLAY` and that you are running inside a GUI session or forwarding X11 properly.
-- **Controller diverges** – Recalculate `l` (possibly via `--l_override`), tweak `kps/kds`, or adjust the LQR weighting matrices.
-- **Need quick model introspection** – Run `python mujoco_viewer.py` to print every body/joint/actuator/sensor index.
-
----
-
-## Future Work
-- Persist the `build_l_lookup_table` output as `.npy` so startup time shrinks.
-- Replace keyboard commands with UDP or ROS topics for remote/real-robot testing.
-- Extend `crazydog_lqr_balance.py` with logging to disk and automated tests.
+- numpy
+- scipy
+- mujoco
+- pinocchio
+- pyyaml
+- matplotlib
